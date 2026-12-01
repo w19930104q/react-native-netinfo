@@ -18,6 +18,10 @@ export default class State {
   private _subscriptions = new Set<Types.NetInfoChangeHandler>();
   private _latestState: Types.NetInfoState | null = null;
   private _internetReachability: InternetReachability;
+  private _lastEventTime: number = 0;
+  private _debounceTimer: ReturnType<typeof setTimeout> | null = null;
+  private static DEBOUNCE_MS = 500;
+  private static RESUME_GAP_MS = 5000;
 
   constructor(configuration: Types.NetInfoConfiguration) {
     // Add the listener to the internet connectivity events
@@ -42,18 +46,44 @@ export default class State {
     // Update the internet reachability module
     this._internetReachability.update(state);
 
+    const now = Date.now();
+
+    if (this._debounceTimer !== null) {
+      // Already inside a debounce window (resume burst) — reset timer, suppress this event
+      clearTimeout(this._debounceTimer);
+      this._debounceTimer = setTimeout(this._handleResumeComplete, State.DEBOUNCE_MS);
+      return;
+    }
+
+    if (this._latestState && (now - this._lastEventTime) > State.RESUME_GAP_MS) {
+      // Long gap since last event — likely returning from background; debounce
+      this._lastEventTime = now;
+      this._debounceTimer = setTimeout(this._handleResumeComplete, State.DEBOUNCE_MS);
+      return;
+    }
+
+    this._lastEventTime = now;
+
     // Convert the state from native to JS shape
     const convertedState = this._convertState(state);
 
-    // Update the listeners
-    this._latestState = convertedState;
-    this._subscriptions.forEach((handler): void => handler(convertedState));
+    // Only update listeners if the state actually changed
+    if (!this._isStateEqual(convertedState)) {
+      this._latestState = convertedState;
+      this._subscriptions.forEach((handler): void => handler(convertedState));
+    }
   };
 
   private _handleInternetReachabilityUpdate = (
     isInternetReachable: boolean | null | undefined,
   ): void => {
     if (!this._latestState) {
+      return;
+    }
+
+    // During a debounce window the fresh fetch will provide the definitive value;
+    // suppress intermediate reachability updates to avoid stale flashes.
+    if (this._debounceTimer !== null) {
       return;
     }
 
@@ -75,6 +105,10 @@ export default class State {
     // Convert and store the new state
     const convertedState = this._convertState(state);
     if (!requestedInterface) {
+      // Only notify if the freshly-fetched state actually differs from current
+      if (this._isStateEqual(convertedState)) {
+        return convertedState;
+      }
       this._latestState = convertedState;
       this._subscriptions.forEach((handler): void => handler(convertedState));
     }
@@ -93,6 +127,25 @@ export default class State {
         isInternetReachable: this._internetReachability.currentState(),
       } as Types.NetInfoState;
     }
+  };
+
+  private _isStateEqual = (next: Types.NetInfoState): boolean => {
+    const current = this._latestState;
+    if (!current) {
+      return false;
+    }
+    return (
+      current.type === next.type &&
+      current.isConnected === next.isConnected &&
+      current.isInternetReachable === next.isInternetReachable &&
+      JSON.stringify(current.details) === JSON.stringify(next.details)
+    );
+  };
+
+  private _handleResumeComplete = (): void => {
+    this._debounceTimer = null;
+    this._lastEventTime = Date.now();
+    this._fetchCurrentState();
   };
 
   public latest = (
