@@ -152,7 +152,7 @@ RCT_EXPORT_METHOD(configure:(NSDictionary *)config)
   if ([requestedInterface isEqualToString: RNCConnectionTypeCellular]) {
     details[@"cellularGeneration"] = state.cellularGeneration ?: NSNull.null;
     details[@"carrier"] = [self carrier] ?: NSNull.null;
-  } else if ([requestedInterface isEqualToString: RNCConnectionTypeWifi] || [requestedInterface isEqualToString: RNCConnectionTypeEthernet]) {
+  } else if ([requestedInterface isEqualToString: RNCConnectionTypeWifi] || [requestedInterface isEqualToString: RNCConnectionTypeEthernet] || [requestedInterface isEqualToString: RNCConnectionTypeVpn] || [requestedInterface isEqualToString: RNCConnectionTypeOther]) {
     details[@"ipAddress"] = [self ipAddress] ?: NSNull.null;
     details[@"subnet"] = [self subnet] ?: NSNull.null;
     #if !TARGET_OS_TV && !TARGET_OS_OSX && !TARGET_OS_MACCATALYST && !TARGET_OS_VISION

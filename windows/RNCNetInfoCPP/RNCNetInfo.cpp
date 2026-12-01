@@ -21,6 +21,7 @@ namespace winrt::ReactNativeNetInfo::implementation {
     static constexpr auto CONNECTION_TYPE_NONE = "none";
     static constexpr auto CONNECTION_TYPE_UNKNOWN = "unknown";
     static constexpr auto CONNECTION_TYPE_WIFI = "wifi";
+    static constexpr auto CONNECTION_TYPE_VPN = "vpn";
     static constexpr auto CONNECTION_TYPE_OTHER = "other";
 
     static constexpr auto CELLULAR_GENERATION_2G = "2g";
@@ -220,11 +221,22 @@ namespace winrt::ReactNativeNetInfo::implementation {
                             state.type = CONNECTION_TYPE_ETHERNET;
                         }
                         else {
-                            state.type = CONNECTION_TYPE_OTHER;
+                            // Non-ethernet IANA types on a valid adapter → could be VPN, virtual, etc.
+                            // Common VPN IANA interface types: tunnel (131), other virtual adapters
+                            auto ianaType = networkAdapter.IanaInterfaceType();
+                            if (ianaType == 131u) {
+                                state.type = CONNECTION_TYPE_VPN;
+                            }
+                            else {
+                                state.type = CONNECTION_TYPE_OTHER;
+                            }
                         }
                     }
                     else {
-                        state.type = CONNECTION_TYPE_UNKNOWN;
+                        // We have a valid connection profile that is not WLAN, WWAN, or Ethernet.
+                        // This includes VPN connections where the network adapter is not directly exposed.
+                        // Map to "other" rather than "unknown" since the connection is established.
+                        state.type = CONNECTION_TYPE_OTHER;
                     }
                     details.isConnectionExpensive = isConnectionExpensive;
 

@@ -17,6 +17,8 @@ static NSString *const RNCConnectionTypeNone = @"none";
 static NSString *const RNCConnectionTypeWifi = @"wifi";
 static NSString *const RNCConnectionTypeCellular = @"cellular";
 static NSString *const RNCConnectionTypeEthernet = @"ethernet";
+static NSString *const RNCConnectionTypeVpn = @"vpn";
+static NSString *const RNCConnectionTypeOther = @"other";
 
 // Based on the EffectiveConnectionType enum described in the W3C Network Information API spec
 // (https://wicg.github.io/netinfo/).

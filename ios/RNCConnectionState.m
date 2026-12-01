@@ -10,9 +10,7 @@
 #import <CoreTelephony/CTTelephonyNetworkInfo.h>
 #endif
 
-#if TARGET_OS_TV || TARGET_OS_OSX || TARGET_OS_MACCATALYST || TARGET_OS_VISION
 #include <ifaddrs.h>
-#endif
 
 @implementation RNCConnectionState
 
@@ -96,6 +94,36 @@
             // Free memory
             freeifaddrs(interfaces);
 #endif
+
+            // Check for VPN interfaces across all Apple platforms (iOS, macOS, tvOS, visionOS).
+            // Common VPN interface naming: utun (user tunnel), ppp, ipsec, tap, tun.
+            // When a VPN is active all traffic routes through the tunnel,
+            // so we override the connection type to vpn.
+            {
+                struct ifaddrs *vpnInterfaces = NULL;
+                int vpnSuccess = getifaddrs(&vpnInterfaces);
+                if (vpnSuccess == 0) {
+                    struct ifaddrs *vpnAddr = vpnInterfaces;
+                    while (vpnAddr != NULL) {
+                        if (vpnAddr->ifa_addr != NULL &&
+                            vpnAddr->ifa_addr->sa_family == AF_INET &&
+                            (vpnAddr->ifa_flags & IFF_UP) != 0 &&
+                            (vpnAddr->ifa_flags & IFF_RUNNING) != 0) {
+                            NSString *ifname = [NSString stringWithUTF8String:vpnAddr->ifa_name];
+                            if ([ifname hasPrefix:@"utun"] ||
+                                [ifname hasPrefix:@"ppp"] ||
+                                [ifname hasPrefix:@"ipsec"] ||
+                                [ifname hasPrefix:@"tap"] ||
+                                [ifname hasPrefix:@"tun"]) {
+                                _type = RNCConnectionTypeVpn;
+                                break;
+                            }
+                        }
+                        vpnAddr = vpnAddr->ifa_next;
+                    }
+                    freeifaddrs(vpnInterfaces);
+                }
+            }
         }
     }
     return self;
