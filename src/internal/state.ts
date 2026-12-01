@@ -14,27 +14,48 @@ import * as Types from './types';
 import * as PrivateTypes from './privateTypes';
 
 export default class State {
+  private _configuration: Types.NetInfoConfiguration;
   private _nativeEventSubscription: NativeEventSubscription | null = null;
   private _subscriptions = new Set<Types.NetInfoChangeHandler>();
   private _latestState: Types.NetInfoState | null = null;
   private _internetReachability: InternetReachability;
 
   constructor(configuration: Types.NetInfoConfiguration) {
-    // Add the listener to the internet connectivity events
+    this._configuration = configuration;
+
+    // Initialize internet reachability module (runs its own internal polling,
+    // driven by connectivity state updates via _handleInternetReachabilityUpdate)
     this._internetReachability = new InternetReachability(
       configuration,
       this._handleInternetReachabilityUpdate,
     );
+
+    // Fetch the current state from the native module
+    this._fetchCurrentState();
+  }
+
+  private _startNativeListener = (): void => {
+    if (this._nativeEventSubscription) {
+      return;
+    }
 
     // Add the subscription to the native events
     this._nativeEventSubscription = NativeInterface.eventEmitter.addListener(
       PrivateTypes.DEVICE_CONNECTIVITY_EVENT,
       this._handleNativeStateUpdate,
     );
+  };
 
-    // Fetch the current state from the native module
-    this._fetchCurrentState();
-  }
+  private _stopNativeListener = (): void => {
+    if (this._nativeEventSubscription) {
+      this._nativeEventSubscription.remove();
+      this._nativeEventSubscription = null;
+    }
+
+    if (this._internetReachability) {
+      this._internetReachability.tearDown();
+    }
+  };
 
   private _handleNativeStateUpdate = (
     state: PrivateTypes.NetInfoNativeModuleState,
@@ -108,8 +129,15 @@ export default class State {
   };
 
   public add = (handler: Types.NetInfoChangeHandler): void => {
+    const isFirstSubscriber = this._subscriptions.size === 0;
+
     // Add the subscription handler to our set
     this._subscriptions.add(handler);
+
+    // Start native listener when the first subscriber is added
+    if (isFirstSubscriber) {
+      this._startNativeListener();
+    }
 
     // Send it the latest data we have
     if (this._latestState) {
@@ -120,18 +148,17 @@ export default class State {
   };
 
   public remove = (handler: Types.NetInfoChangeHandler): void => {
+    const hadSubscribers = this._subscriptions.size > 0;
     this._subscriptions.delete(handler);
+
+    // Stop native listener when the last subscriber is removed
+    if (hadSubscribers && this._subscriptions.size === 0) {
+      this._stopNativeListener();
+    }
   };
 
   public tearDown = (): void => {
-    if (this._internetReachability) {
-      this._internetReachability.tearDown();
-    }
-
-    if (this._nativeEventSubscription) {
-      this._nativeEventSubscription.remove();
-    }
-
+    this._stopNativeListener();
     this._subscriptions.clear();
   };
 }
