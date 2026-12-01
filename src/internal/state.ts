@@ -18,15 +18,16 @@ export default class State {
   private _subscriptions = new Set<Types.NetInfoChangeHandler>();
   private _latestState: Types.NetInfoState | null = null;
   private _internetReachability: InternetReachability;
+  private _nativeUpdateId: number = 0;
 
   constructor(configuration: Types.NetInfoConfiguration) {
-    // Add the listener to the internet connectivity events
+    // Add the listener for internet reachability callbacks
     this._internetReachability = new InternetReachability(
       configuration,
       this._handleInternetReachabilityUpdate,
     );
 
-    // Add the subscription to the native events
+    // Add the subscription to the native device connectivity events
     this._nativeEventSubscription = NativeInterface.eventEmitter.addListener(
       PrivateTypes.DEVICE_CONNECTIVITY_EVENT,
       this._handleNativeStateUpdate,
@@ -39,11 +40,19 @@ export default class State {
   private _handleNativeStateUpdate = (
     state: PrivateTypes.NetInfoNativeModuleState,
   ): void => {
+    const updateId = ++this._nativeUpdateId;
+
     // Update the internet reachability module
     this._internetReachability.update(state);
 
     // Convert the state from native to JS shape
     const convertedState = this._convertState(state);
+
+    // Guard against stale native events: a late onLost from a previous
+    // network must not overwrite state from the current network.
+    if (this._nativeUpdateId !== updateId) {
+      return;
+    }
 
     // Update the listeners
     this._latestState = convertedState;

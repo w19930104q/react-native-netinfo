@@ -151,7 +151,10 @@ public class NetworkCallbackConnectivityReceiver extends ConnectivityReceiver {
     private void asyncUpdateAndSend(int delay) {
         new Handler(Looper.getMainLooper()).postDelayed(() -> {
             try {
-                mCapabilities = getConnectivityManager().getNetworkCapabilities(mNetwork);
+                final Network network = mNetwork;
+                if (network != null) {
+                    mCapabilities = getConnectivityManager().getNetworkCapabilities(network);
+                }
                 updateAndSend();
             } catch (SecurityException e) {
                 // Android 11 may throw a 'package does not belong' security exception here.
@@ -178,9 +181,15 @@ public class NetworkCallbackConnectivityReceiver extends ConnectivityReceiver {
 
         @Override
         public void onLost(Network network) {
-            mNetwork = null;
-            mCapabilities = null;
-            updateAndSend();
+            // Only clear state if the lost network is the one we are currently tracking.
+            // When switching from Wi-Fi to cellular, onLost for the old Wi-Fi network
+            // may fire after onAvailable for the new cellular network. Without this guard
+            // we would incorrectly clear the cellular state and report NONE.
+            if (network.equals(mNetwork)) {
+                mNetwork = null;
+                mCapabilities = null;
+                updateAndSend();
+            }
         }
 
         @Override

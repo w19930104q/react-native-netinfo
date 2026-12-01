@@ -22,6 +22,7 @@ export default class InternetReachability {
   private _currentInternetReachabilityCheckHandler: InternetReachabilityCheckHandler | null =
     null;
   private _currentTimeoutHandle: ReturnType<typeof setTimeout> | null = null;
+  private _updateId: number = 0;
 
   constructor(
     configuration: Types.NetInfoConfiguration,
@@ -43,11 +44,8 @@ export default class InternetReachability {
   };
 
   private _setExpectsConnection = (expectsConnection: boolean | null): void => {
-    // Cancel any pending check
-    if (this._currentInternetReachabilityCheckHandler !== null) {
-      this._currentInternetReachabilityCheckHandler.cancel();
-      this._currentInternetReachabilityCheckHandler = null;
-    }
+    const updateId = ++this._updateId;
+
     // Cancel any pending timeout
     if (this._currentTimeoutHandle !== null) {
       clearTimeout(this._currentTimeoutHandle);
@@ -55,6 +53,11 @@ export default class InternetReachability {
     }
 
     if (expectsConnection && this._configuration.reachabilityShouldRun()) {
+      // Cancel any pending check from a previous state
+      if (this._currentInternetReachabilityCheckHandler !== null) {
+        this._currentInternetReachabilityCheckHandler.cancel();
+        this._currentInternetReachabilityCheckHandler = null;
+      }
       // If we expect a connection, start the process for finding if we have one
       // Set the state to "null" if it was previously false
       if (!this._isInternetReachable) {
@@ -62,14 +65,24 @@ export default class InternetReachability {
       }
       // Start a network request to check for internet
       this._currentInternetReachabilityCheckHandler =
-        this._checkInternetReachability();
+        this._checkInternetReachability(updateId);
     } else {
-      // If we don't expect a connection or don't run reachability check, just change the state to "false"
+      // Do NOT cancel any pending check — it may have been started by a more
+      // recent _setExpectsConnection(true) that arrived before this stale false.
+      // The check will naturally fail if the network is genuinely down, and its
+      // result is gated by the generation counter so stale successes are ignored.
+      if (this._currentInternetReachabilityCheckHandler !== null) {
+        return;
+      }
+      // No check pending: we are genuinely offline
       this._setIsInternetReachable(false);
     }
   };
 
-  private _checkInternetReachability = (): InternetReachabilityCheckHandler => {
+  private _checkInternetReachability = (
+    updateId?: number,
+  ): InternetReachabilityCheckHandler => {
+    const effectiveUpdateId = updateId ?? this._updateId;
     const controller = new AbortController();
 
     const responsePromise = fetch(this._configuration.reachabilityUrl, {
@@ -104,16 +117,25 @@ export default class InternetReachability {
         return this._configuration.reachabilityTest(response);
       })
       .then((result): void => {
+        if (this._updateId !== effectiveUpdateId) {
+          return;
+        }
         this._setIsInternetReachable(result);
         const nextTimeoutInterval = this._isInternetReachable
           ? this._configuration.reachabilityLongTimeout
           : this._configuration.reachabilityShortTimeout;
         this._currentTimeoutHandle = setTimeout(
-          this._checkInternetReachability,
+          () => this._checkInternetReachability(),
           nextTimeoutInterval,
         );
       })
       .catch((error: Error | 'timedout' | 'canceled'): void => {
+        if (this._updateId !== effectiveUpdateId) {
+          if ('canceled' === error) {
+            controller.abort();
+          }
+          return;
+        }
         if ('canceled' === error) {
           controller.abort();
         } else {
@@ -122,9 +144,10 @@ export default class InternetReachability {
           }
 
           this._setIsInternetReachable(false);
+          const interval = this._configuration.reachabilityShortTimeout;
           this._currentTimeoutHandle = setTimeout(
-            this._checkInternetReachability,
-            this._configuration.reachabilityShortTimeout,
+            () => this._checkInternetReachability(),
+            interval,
           );
         }
       })
