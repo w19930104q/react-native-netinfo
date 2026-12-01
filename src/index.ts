@@ -8,53 +8,42 @@
  */
 
 import {useState, useEffect, useCallback} from 'react';
-import {Platform} from 'react-native';
-import DEFAULT_CONFIGURATION from './internal/defaultConfiguration';
-import NativeInterface from './internal/nativeInterface';
-import State from './internal/state';
+import NetInfoManager from './internal/netInfoManager';
 import * as Types from './internal/types';
 
-// Stores the currently used configuration
-let _configuration = DEFAULT_CONFIGURATION;
+const _manager = new NetInfoManager();
 
-// Stores the singleton reference to the state manager
-let _state: State | null = null;
-const createState = (): State => {
-  return new State(_configuration);
-};
-
-// Track ongoing requests
-let isRequestInProgress = false;
-let requestQueue: ((state: Types.NetInfoState) => void)[] = [];
+/**
+ * Creates a fully isolated NetInfoManager instance.
+ * Each instance maintains its own network state, configuration, listeners,
+ * and refresh queue — completely independent from the global singleton
+ * and from any other instance.
+ *
+ * @param configuration - Optional initial configuration for this instance.
+ * @returns A new NetInfoManager instance.
+ */
+export function createNetInfoManager(
+  configuration?: Partial<Types.NetInfoConfiguration>,
+): NetInfoManager {
+  return new NetInfoManager(configuration);
+}
 
 /**
  * Configures the library with the given configuration. Note that calling this will stop all
  * previously added listeners from being called again. It is best to call this right when your
- * application is started to avoid issues. The configuration sets up a global singleton instance.
+ * application is started to avoid issues. The configuration sets up the global singleton instance.
  *
  * @param configuration The new configuration to set.
  */
 export function configure(
   configuration: Partial<Types.NetInfoConfiguration>,
 ): void {
-  _configuration = {
-    ...DEFAULT_CONFIGURATION,
-    ...configuration,
-  };
-
-  if (_state) {
-    _state.tearDown();
-    _state = createState();
-  }
-
-  if (Platform.OS === 'ios') {
-    NativeInterface.configure(configuration);
-  }
+  _manager.configure(configuration);
 }
 
 /**
  * Returns a `Promise` that resolves to a `NetInfoState` object.
- * This function operates on the global singleton instance configured using `configure()`
+ * This function operates on the global singleton instance.
  *
  * @param [requestedInterface] interface from which to obtain the information
  *
@@ -63,38 +52,16 @@ export function configure(
 export function fetch(
   requestedInterface?: string,
 ): Promise<Types.NetInfoState> {
-  if (!_state) {
-    _state = createState();
-  }
-  return _state.latest(requestedInterface);
+  return _manager.fetch(requestedInterface);
 }
 
 /**
- * Force-refreshes the internal state of the global singleton managed by this library.
+ * Force-refreshes the internal state of the global singleton.
  *
  * @returns A Promise which contains the updated connection state.
  */
 export function refresh(): Promise<Types.NetInfoState> {
-  if (!_state) {
-    _state = createState();
-  }
-
- // If a request is already in progress, return a promise that will resolve when the current request finishes
-  if (isRequestInProgress) {
-    return new Promise((resolve) => {
-      requestQueue.push(resolve);
-    });
-  }
-
-  isRequestInProgress = true;
-
-  return _state._fetchCurrentState().then((result) => {
-    requestQueue.forEach((resolve) => resolve(result));
-    requestQueue = [];
-    return result;
-  }).finally(() => {
-    isRequestInProgress = false;
-  });
+  return _manager.refresh();
 }
 
 /**
@@ -111,59 +78,22 @@ export function refresh(): Promise<Types.NetInfoState> {
 export function addEventListener(
   listener: Types.NetInfoChangeHandler,
 ): Types.NetInfoSubscription {
-  if (!_state) {
-    _state = createState();
-  }
-
-  _state.add(listener);
-  return (): void => {
-    _state && _state.remove(listener);
-  };
+  return _manager.addEventListener(listener);
 }
 
 /**
- * A React Hook into this library's singleton which updates when the connection state changes.
+ * A React Hook into this library's global singleton which updates when the
+ * connection state changes. Note: this hook configures the global singleton,
+ * so using configuration in multiple components simultaneously is not
+ * recommended. For isolated instances use `useNetInfoInstance`.
  *
- * @param {Partial<Types.NetInfoConfiguration>} configuration - Configure the isolated network checker managed by this hook
+ * @param configuration - Configure the global singleton.
  *
  * @returns The connection state.
  */
 export function useNetInfo(
   configuration?: Partial<Types.NetInfoConfiguration>,
 ): Types.NetInfoState {
-  if (configuration) {
-    configure(configuration);
-  }
-
-  const [netInfo, setNetInfo] = useState<Types.NetInfoState>({
-    type: Types.NetInfoStateType.unknown,
-    isConnected: null,
-    isInternetReachable: null,
-    details: null,
-  });
-
-  useEffect((): (() => void) => {
-    const unsubscribe = addEventListener(setNetInfo);
-    return () => unsubscribe();
-  }, []);
-
-  return netInfo;
-}
-
-/**
- * A React Hook which manages an isolated instance of the network info manager.
- * This is not a hook into a singleton shared state. NetInfo.configure, NetInfo.addEventListener,
- * NetInfo.fetch, NetInfo.refresh are performed on a global singleton and have no affect on this hook.
- * @param {boolean} isPaused - Pause the internal network checks.
- * @param {Partial<Types.NetInfoConfiguration>} configuration - Configure the isolated network checker managed by this hook
- *
- * @returns the netInfo state and a refresh function
- */
-export function useNetInfoInstance(
-  isPaused = false,
-  configuration?: Partial<Types.NetInfoConfiguration>,
-) {
-  const [networkInfoManager, setNetworkInfoManager] = useState<State>();
   const [netInfo, setNetInfo] = useState<Types.NetInfoState>({
     type: Types.NetInfoStateType.unknown,
     isConnected: null,
@@ -172,25 +102,59 @@ export function useNetInfoInstance(
   });
 
   useEffect(() => {
+    if (configuration) {
+      _manager.configure(configuration);
+    }
+    const unsubscribe = _manager.addEventListener(setNetInfo);
+    return unsubscribe;
+  }, []);
+
+  return netInfo;
+}
+
+/**
+ * A React Hook which manages an isolated NetInfoManager instance.
+ * This hook does not share state with the global singleton. Calling NetInfo.configure,
+ * NetInfo.addEventListener, NetInfo.fetch, or NetInfo.refresh has no effect on this hook.
+ *
+ * Each call to useNetInfoInstance creates or reuses an isolated manager, so
+ * multiple hook instances operate independently — changing one config or
+ * tearing down one manager does not affect any other.
+ *
+ * @param isPaused - Pause the internal network checks.
+ * @param configuration - Configure the isolated network checker managed by this hook.
+ * @param manager - Optional pre-created NetInfoManager instance to use (for multi-hook sharing).
+ *
+ * @returns the netInfo state and a refresh function.
+ */
+export function useNetInfoInstance(
+  isPaused = false,
+  configuration?: Partial<Types.NetInfoConfiguration>,
+  manager?: NetInfoManager,
+) {
+  const [netInfo, setNetInfo] = useState<Types.NetInfoState>({
+    type: Types.NetInfoStateType.unknown,
+    isConnected: null,
+    isInternetReachable: null,
+    details: null,
+  });
+  const [networkInfoManager, setNetworkInfoManager] = useState<NetInfoManager>();
+
+  useEffect(() => {
     if (isPaused) {
       return;
     }
-    const config = {
-      ...DEFAULT_CONFIGURATION,
-      ...configuration,
+    const mgr = manager || new NetInfoManager(configuration);
+    setNetworkInfoManager(mgr);
+    mgr.addEventListener(setNetInfo);
+    return () => {
+      mgr.tearDown();
     };
-    const state = new State(config);
-    setNetworkInfoManager(state);
-    state.add(setNetInfo);
-    return state.tearDown;
-  }, [isPaused, configuration]);
+  }, [isPaused, configuration, manager]);
 
   const refresh = useCallback(() => {
-    if (networkInfoManager && !isRequestInProgress) {
-      isRequestInProgress = true;
-      networkInfoManager._fetchCurrentState().finally(() => {
-        isRequestInProgress = false;
-      });
+    if (networkInfoManager) {
+      networkInfoManager.refresh();
     }
   }, [networkInfoManager]);
 
@@ -209,4 +173,5 @@ export default {
   addEventListener,
   useNetInfo,
   useNetInfoInstance,
+  createNetInfoManager,
 };
